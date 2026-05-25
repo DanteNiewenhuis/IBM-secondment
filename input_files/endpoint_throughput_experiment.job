@@ -1,0 +1,130 @@
+#!/bin/bash
+
+#SBATCH --partition=gpu_a100
+#SBATCH --gpus=1
+#SBATCH --time=16:00:00
+
+export PYTHONUNBUFFERED=1
+# export VLLM_LOGGING_LEVEL=DEBUG
+
+module load 2025
+module load CUDA/12.9.1
+
+# export TMPDIR=/gpfs/work1/$USER/tmp
+# export UV_LINK_MODE=copy
+
+# LOCAL_ENV_DIR=$TMPDIR/vllm_env
+# SHARED_ENV_DIR=/scratch-shared/$USER/IBM/vllm_env
+
+# uv venv $LOCAL_ENV_DIR --python 3.12 --seed --clear
+
+# source $LOCAL_ENV_DIR/bin/activate
+
+# echo -e "$(date '+%Y-%m-%d %H:%M:%S.%3N'): Created local environment $LOCAL_ENV_DIR\n"
+
+# uv pip install pandas
+
+# echo -e "$(date '+%Y-%m-%d %H:%M:%S.%3N'): Installed Python"
+
+# uv pip install vllm --torch-backend=auto --only-binary=vllm
+
+# echo -e "$(date '+%Y-%m-%d %H:%M:%S.%3N'): Installed vLLM"
+
+# mkdir -p $LOCAL_ENV_DIR
+# echo -e "$(date '+%Y-%m-%d %H:%M:%S.%3N'): Created local folder $LOCAL_ENV_DIR\n"
+# rsync -a $SHARED_ENV_DIR $LOCAL_ENV_DIR/
+# echo -e "$(date '+%Y-%m-%d %H:%M:%S.%3N'): Finished copying vLLM environment to local storage\n"
+
+
+
+# # Verify GPU availability
+# echo -e "Verify Nvidia SMI\n"
+# nvidia-smi
+
+# export XDG_CACHE_HOME=$LOCAL_ENV_DIR/xdg
+# export TRITON_CACHE_DIR=$LOCAL_ENV_DIR/triton
+# export TORCHINDUCTOR_CACHE_DIR=$LOCAL_ENV_DIR/torchinductor
+# export HF_HOME=$LOCAL_ENV_DIR/hf_cache   # only this stays shared
+# export TRANSFORMERS_CACHE=$LOCAL_ENV_DIR/hf_cache
+# export MPLCONFIGDIR=$LOCAL_ENV_DIR/matplotlib
+
+
+SHARED_ENV_DIR=/scratch-shared/$USER/IBM/vllm_env
+
+echo -e "$(date '+%Y-%m-%d %H:%M:%S.%3N'): Activating vLLM environment\n"
+source $SHARED_ENV_DIR/bin/activate
+# export WORKDIR = /gpfs/work1/0/
+
+export PYTHONUNBUFFERED=1
+export RAY_USE_MULTIPROCESSING_CPU_COUNT=1
+
+export TMPDIR=/scratch-shared/$USER/tmp
+
+# stable locations (NOT scratch-local)
+export HF_HOME=$TMPDIR/hf_cache
+export TRANSFORMERS_CACHE=$HF_HOME
+export TORCHINDUCTOR_CACHE_DIR=$TMPDIR/torchinductor
+export XDG_CACHE_HOME=$TMPDIR/xdg
+export TRITON_CACHE_DIR=$TMPDIR/triton
+export UV_LINK_MODE=copy
+
+export HF_TOKEN=hf_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXx
+
+############################
+# Cleanup on exit
+############################
+cleanup() {
+  echo -e "🛑 Cleaning up..."
+  if [[ -n "${VLLM_PID:-}" ]] && kill -0 "$VLLM_PID" 2>/dev/null; then
+    echo -e "Killing vLLM (PID $VLLM_PID)"
+    kill "$VLLM_PID" || true
+    wait "$VLLM_PID" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT INT TERM
+
+############################
+# Starting dcgm
+############################
+
+echo -e "$(date '+%Y-%m-%d %H:%M:%S.%3N'): Starting DCGM monitoring x\n"
+
+GPU_INDEX=$CUDA_VISIBLE_DEVICES
+
+GPU_UUIDS=$(nvidia-smi --query-gpu=uuid --format=csv,noheader)
+
+GPU_INDICES=""
+FIRST_ID=true
+
+for GPU_UUID in $GPU_UUIDS; do
+  GPU_INDEX=$(dcgmi discovery -l | awk -v uuid="$GPU_UUID" '
+    /^\| [0-9]+/ {gpu_id=$2}   # lines starting with "| <number>" store GPU ID
+    $0 ~ uuid {print gpu_id}   # if line contains UUID, print last stored GPU ID
+  ')
+  if $FIRST_ID; then
+    GPU_INDICES=$GPU_INDEX
+    FIRST_ID=false
+  else
+    GPU_INDICES="$GPU_INDICES,$GPU_INDEX"
+  fi
+done
+
+SampleDelay=100
+
+dcgmi dmon -i $GPU_INDICES -e 155,156,157,203,204,210,211 -d $SampleDelay | \
+while read line; do
+    echo "$(date '+%Y-%m-%d %H:%M:%S.%3N') $line"
+done > "gpu_log.csv" &
+LOGGER_PID=$!
+
+echo "Allocated GPU(s): $CUDA_VISIBLE_DEVICES"
+echo "GPU Indices: $GPU_INDICES"
+
+sleep 5
+
+LOGLEVEL=DEBUG python input_files/run_benchmarks.py
+
+kill $LOGGER_PID
+sleep 5
+
+python input_files/combine_results.py

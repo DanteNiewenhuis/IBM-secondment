@@ -1,0 +1,23 @@
+metadata:
+  name: randomwalk-sequential-vllm-performance-full
+spaces:
+  - space-1612dc-default # guidellm
+actuatorConfigurationIdentifiers:
+  - actuatorconfiguration-vllm_performance-ad6826b0
+
+operation:
+  module:
+    moduleClass: RandomWalk
+  parameters:
+    numberEntities: all
+    singleMeasurement: False
+    samplerConfig:
+      mode: 'sequential'
+      samplerType: 'generator'
+      grouping: #A unique combination of these properties is a new vLLM deployment
+        - model
+        - n_gpus
+        - gpu_type
+        - max_model_len
+        - max_batch_tokens
+        - max_num_seq

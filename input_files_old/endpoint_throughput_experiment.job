@@ -1,0 +1,186 @@
+#!/bin/bash
+
+#SBATCH --partition=gpu_a100
+#SBATCH --gpus=1
+#SBATCH --time=16:00:00
+
+# echo $0
+# echo $1
+
+deactivate
+
+module load 2025
+module load CUDA/12.9.1
+
+uv venv /tmp/python_env --python 3.12 --seed --clear
+
+source /tmp/python_env/bin/activate
+
+which python
+which pip
+echo $PATH
+
+uv pip install hyperopt
+
+uv pip install -e /scratch-shared/dniewenhuis/IBM/ado
+uv pip install -e /scratch-shared/dniewenhuis/IBM/ado/plugins/actuators/vllm_performance
+uv pip install -e /scratch-shared/dniewenhuis/IBM/ado/plugins/operators/ray_tune
+
+# ./input_files/create_python_venv.sh
+# source ../../.venv_IBM_experiments/bin/activate
+
+# Install vLLM
+uv pip install vllm --torch-backend=auto
+
+# Verify GPU availability
+echo -e "Verify Nvidia SMI\n"
+nvidia-smi
+
+# Verify ADO installation
+echo -e "Verifying ADO installation\n"
+ado get actuators --details
+
+############################
+# Cleanup on exit
+############################
+cleanup() {
+  echo -e "🛑 Cleaning up..."
+  if [[ -n "${VLLM_PID:-}" ]] && kill -0 "$VLLM_PID" 2>/dev/null; then
+    echo -e "Killing vLLM (PID $VLLM_PID)"
+    kill "$VLLM_PID" || true
+    wait "$VLLM_PID" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT INT TERM
+
+############################
+# Starting dcgm
+############################
+
+echo -e "$(date '+%Y-%m-%d %H:%M:%S.%3N'): Starting DCGM monitoring x\n"
+
+GPU_INDEX=$CUDA_VISIBLE_DEVICES
+
+GPU_UUIDS=$(nvidia-smi --query-gpu=uuid --format=csv,noheader)
+
+GPU_INDICES=""
+FIRST_ID=true
+
+for GPU_UUID in $GPU_UUIDS; do
+  GPU_INDEX=$(dcgmi discovery -l | awk -v uuid="$GPU_UUID" '
+    /^\| [0-9]+/ {gpu_id=$2}   # lines starting with "| <number>" store GPU ID
+    $0 ~ uuid {print gpu_id}   # if line contains UUID, print last stored GPU ID
+  ')
+  if $FIRST_ID; then
+    GPU_INDICES=$GPU_INDEX
+    FIRST_ID=false
+  else
+    GPU_INDICES="$GPU_INDICES,$GPU_INDEX"
+  fi
+done
+
+SampleDelay=100
+
+dcgmi dmon -i $GPU_INDICES -e 155,156,157,203,204,210,211 -d $SampleDelay | \
+while read line; do
+    echo "$(date '+%Y-%m-%d %H:%M:%S.%3N') $line"
+done > "gpu_log.csv" &
+LOGGER_PID=$!
+
+echo "Allocated GPU(s): $CUDA_VISIBLE_DEVICES"
+echo "GPU Indices: $GPU_INDICES"
+
+sleep 5
+
+export VLLM_CACHE_ROOT=/tmp/vllm_cache
+export TORCH_HOME=/tmp/torch_cache
+
+export TRITON_CACHE_DIR=/tmp/triton_cache
+export TORCHINDUCTOR_CACHE_DIR=/tmp/torchinductor_cache
+export XDG_CACHE_HOME=/tmp/.cache
+export HF_HOME=/tmp/hf_cache
+export TRANSFORMERS_CACHE=/tmp/hf_cache
+export MPLCONFIGDIR=/tmp/matplotlib
+
+export HF_TOKEN=hf_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXx
+
+unset RAY_TMPDIR
+
+# export RAY_raylet_start_wait_time_s=120
+
+# export RAY_TMPDIR=$SLURM_TMPDIR
+# mkdir -p $RAY_TMPDIR
+
+# Start serving LLM with vLLM 
+echo -e "$(date '+%Y-%m-%d %H:%M:%S.%3N'): Starting vLLM server\n"
+# uv run -- vllm serve Qwen/Qwen3-0.6B --host 0.0.0.0 --port 8000 & VLLM_PID=$! # Add "--tensor_parallel_size n" when using multiple GPUs
+
+# export HF_HUB_ENABLE_HF_TRANSFER=0
+# export HF_HUB_DISABLE_PROGRESS_BARS=1
+# export HF_HUB_DOWNLOAD_TIMEOUT=1000
+# export HF_HUB_MAX_THREADS=1
+
+# VLLM_DISABLE_COMPILE=1
+
+# uv run -- vllm serve /scratch-shared/dniewenhuis/IBM/.cache/models/Llama-3.1-8B-Instruct --host 0.0.0.0 --port 8000 \
+#        --tensor_parallel_size 1 \
+#        --max-model-len 3072 \
+#        --max-num-batched-tokens 98304 \
+#        --max-num-seqs 32 \
+#        --no-enable-chunked-prefill \
+#        > llm_output.log 2>&1 \
+#        & VLLM_PID=$! # Add "--tensor_parallel_size n" when using multiple GPUs
+       
+
+
+# ############################
+# # Wait for server readiness
+# ############################
+# echo -e "$(date '+%Y-%m-%d %H:%M:%S.%3N'): ⏳ Waiting for vLLM to be ready... \n"
+
+# until curl -s "http://localhost:8000/v1/models" > /dev/null 2>&1; do
+#   if !kill -0 "$VLLM_PID" 2>/dev/null; then
+#     echo -e "$(date '+%Y-%m-%d %H:%M:%S.%3N'): ❌ vLLM crashed. Check logs:"
+#     tail -n 50 "$LOG_DIR/vllm.log"
+#     exit 1
+#   fi
+#   sleep 2
+# done
+
+# echo -e "$(date '+%Y-%m-%d %H:%M:%S.%3N'): vLLM is ready!\n"
+
+# sleep 5
+
+############################
+# Running ADO
+############################
+
+# Creating and starting space
+echo -e "$(date '+%Y-%m-%d %H:%M:%S.%3N'): Starting ADO space!\n"
+OUTPUT=$(ado create space -f input_files/vllm_request_rate_space_baremetal.yaml 2>&1)
+SPACE_ID=$(echo "$OUTPUT" | grep -o 'space-[a-z0-9-]*')
+
+if [ -z "$SPACE_ID" ]; then
+    echo "❌ Error: Failed to extract SPACE_ID from output: $OUTPUT"
+    exit 1
+fi
+
+# Creating and starting operation
+echo -e "$(date '+%Y-%m-%d %H:%M:%S.%3N'): Starting ADO operation on space $SPACE_ID!\n"
+LOGLEVEL=DEBUG ado create operation -f input_files/operation_randomwalk.yaml --with space=$SPACE_ID --new-sample-store
+
+# Getting results and saving in csv file
+ado show entities space $SPACE_ID --output-format csv
+
+echo -e "$(date '+%Y-%m-%d %H:%M:%S.%3N'): Finished ADO\n"
+
+python input_files/combine_results.py
+
+sleep 5
+
+kill $LOGGER_PID
+
+EXPERIMENT_NAME=${PWD##*/}
+
+# Move results to home so it will not be removed after inactive usage
+cp -r /scratch-shared/dniewenhuis/IBM/experiments/$EXPERIMENT_NAME /home/dniewenhuis/IBM/experiments/$EXPERIMENT_NAME

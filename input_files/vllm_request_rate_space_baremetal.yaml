@@ -1,0 +1,61 @@
+# Copyright (c) IBM Corporation
+# SPDX-License-Identifier: MIT
+entitySpace:
+  - identifier: endpoint
+    propertyDomain:
+      values: #You could have multiple endpoints here - or one endpoint that served multiple models
+        - "http://localhost:8000"
+  - identifier: model
+    propertyDomain:
+      values:
+        - /scratch-shared/dniewenhuis/IBM/.cache/models/Qwen3-0.6B
+  # Hardware variables
+  - identifier: gpu_type
+    propertyDomain:
+      values: [gpu_a100]
+  - identifier: n_gpus
+    propertyDomain:
+      values: [1]
+  - identifier: tensor_parallel_size
+    propertyDomain:
+      values: [1]
+  # Model Variables
+  - identifier: max_model_len
+    propertyDomain:
+      values: [2048, 4096, 8192, 16384, 65536] # -1 indicates vLLM will estimate a good length
+  - identifier: max_num_batched_tokens
+    propertyDomain:
+      values: [2048, 4096, 8192, 16384, 65536] # -1 indicates vLLM will estimate a good length
+  - identifier: max_num_seqs
+    propertyDomain:
+      values: [16, 32, 64, 128] # -1 indicates vLLM will estimate a good length
+  # Workload Variables
+  - identifier: request_rate
+    propertyDomain:
+      values: [32] # Requests per second
+  - identifier: num_prompts
+    propertyDomain:
+      values:
+        - 960
+  - identifier: number_input_tokens
+    propertyDomain:
+      values: [256] # Number of input tokens in the prompt
+  - identifier: max_output_tokens
+    propertyDomain:
+      values: [100] # Number of output tokens to generate
+  - identifier: dataset
+    propertyDomain:
+      values: # The dataset used for testing the endpoint
+        - "random"
+  - identifier: goodput
+    propertyDomain:
+      values:
+        - ttft:250 tpot:100
+experiments:
+  - actuatorIdentifier: vllm_performance
+    experimentIdentifier: test-deployment-baremetal-v1
+metadata:
+  description: "Test space for request throughput of a vllm endpoint"
+  name: "vllm_endpoint_performance_test_space"
+sampleStoreIdentifier: be6b98
+# sampleStoreIdentifier: bb23f2

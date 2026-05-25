@@ -1,0 +1,15 @@
+vllm bench serve --backend "openai" \
+                --base-url "http://localhost:8000" \
+                --dataset-name "random" \
+                --model "/scratch-shared/dniewenhuis/IBM/.cache/models/Llama-3.1-8B-Instruct" \
+                --seed "12345" \
+                --num-prompts 1000 \
+                --save-result \
+                --metric-percentiles "25,50,75,99" \
+                --percentile-metrics "ttft,tpot,itl,e2el" \
+                --result-dir "." \
+                --result-filename "result.json" \
+                --random-input-len "64" \
+                --random-output-len "64" \
+                --goodput ttft:250 tpot:100 \
+                --request-rate 100
